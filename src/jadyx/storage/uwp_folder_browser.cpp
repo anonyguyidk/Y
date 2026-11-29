@@ -7,6 +7,8 @@
 #include <cwctype>
 #include <utility>
 #include <winrt/Windows.ApplicationModel.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Storage.Search.h>
 #include "jadyx/i18n/localization.h"
@@ -135,7 +137,8 @@ void UwpFolderBrowser::Open(FolderBrowserPurpose purpose) {
     current = nullptr;
     entries.clear();
     view = {.open = true, .loading = true, .roots = true, .can_choose = false,
-            .generation = generation, .purpose = purpose, .location = Tr(T::FolderBrowserLocations)};
+            .generation = generation, .purpose = purpose,
+            .location = std::wstring{Tr(T::FolderBrowserLocations)}};
     if (Busy()) worker.request_stop(); // Poll starts the new initial request once this one ends.
     else Start(Operation::Initial);
 }

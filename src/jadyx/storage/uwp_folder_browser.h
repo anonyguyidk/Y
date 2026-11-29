@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstdint>
 #include <future>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 #include <winrt/Windows.Storage.h>
@@ -16,7 +18,11 @@ namespace Jadyx {
 // folder. The public methods and View() are UI-thread only; workers never touch the view.
 class UwpFolderBrowser {
 public:
-    struct Entry;
+    struct Entry {
+        std::wstring name;
+        std::wstring detail;
+        winrt::Windows::Storage::StorageFolder folder{nullptr};
+    };
 
     UwpFolderBrowser() = default;
     ~UwpFolderBrowser();
@@ -37,7 +43,15 @@ public:
     bool TakeAuthorizationRequest();
 
 private:
-    struct Result;
+    struct Result {
+        std::uint64_t generation{};
+        bool roots{};
+        std::wstring location;
+        std::wstring notice;
+        std::vector<Entry> entries;
+        winrt::Windows::Storage::StorageFolder current{nullptr};
+        std::optional<winrt::Windows::Storage::StorageFolder> selection;
+    };
     enum class Operation { Initial, Roots, List, Parent, Refresh, Choose };
 
     void Start(Operation operation, winrt::Windows::Storage::StorageFolder folder = nullptr);

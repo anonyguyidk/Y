@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cwctype>
+#include <utility>
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Storage.Search.h>
@@ -13,14 +14,9 @@
 #include "jadyx/storage/uwp_rom_storage.h"
 
 namespace Jadyx {
-struct UwpFolderBrowser::Entry {
-    std::wstring name;
-    std::wstring detail;
-    StorageFolder folder{nullptr};
-};
+using winrt::Windows::Storage::StorageFolder;
 
 namespace {
-using winrt::Windows::Storage::StorageFolder;
 using namespace std::chrono_literals;
 using I18n::Tr;
 using T = I18n::Text;
@@ -127,16 +123,6 @@ std::wstring ErrorMessage(const winrt::hresult_error& error) {
     return std::wstring{error.message()};
 }
 } // namespace
-
-struct UwpFolderBrowser::Result {
-    std::uint64_t generation{};
-    bool roots{};
-    std::wstring location;
-    std::wstring notice;
-    std::vector<Entry> entries;
-    StorageFolder current{nullptr};
-    std::optional<StorageFolder> selection;
-};
 
 UwpFolderBrowser::~UwpFolderBrowser() {
     worker.request_stop();

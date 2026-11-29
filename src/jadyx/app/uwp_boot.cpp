@@ -197,6 +197,12 @@ bool QueryAppMemory(u64& used, u64& limit);  // likewise
 /// A game's learned JIT prewarm step (Jadyx::PrewarmBudget), 0 when none is stored.
 std::int32_t LoadPrewarmStep(u64 program_id);  // likewise
 void SavePrewarmStep(u64 program_id, std::int32_t step);  // likewise
+void RecordHeapLedger(std::string_view prefix) {
+    std::vector<std::size_t> top_sizes;
+    WriteDiag(std::string{prefix} + HeapLedger(top_sizes));
+    std::ofstream sizes_file{LogFilePath("jadyx_alloc_sizes.txt"), std::ios::trunc};
+    for (const std::size_t size : top_sizes) sizes_file << size << std::endl;
+}
 } // namespace
 
 namespace Jadyx {
@@ -1044,6 +1050,9 @@ int RunHeadlessBoot(const std::string& nro_path, const BootSurface& surface,
                               " MiB: memory by owner: " + MemoryOwners());
                     WriteDiag("low headroom heaps: " + HeapReport());
                     WriteDiag("low headroom memory map: " + LargestAllocations());
+                    if (config.memory_ledger) {
+                        RecordHeapLedger("low headroom heap ledger: ");
+                    }
                 }
             }
             if (u64 used{}, limit{}; tick % TICKS_PER_SECOND == 0 && QueryAppMemory(used, limit) &&
@@ -1364,10 +1373,7 @@ int RunHeadlessBoot(const std::string& nro_path, const BootSurface& surface,
                 WriteDiag("memory map: " + LargestAllocations());
                 WriteDiag("memory by owner: " + MemoryOwners());
                 if (config.memory_ledger) {
-                    std::vector<std::size_t> top_sizes;
-                    WriteDiag("heap ledger: " + HeapLedger(top_sizes));
-                    std::ofstream sizes_file{LogFilePath("jadyx_alloc_sizes.txt"), std::ios::trunc};
-                    for (const std::size_t size : top_sizes) sizes_file << size << std::endl;
+                    RecordHeapLedger("heap ledger: ");
                 }
                 if (const std::string pso_cost = D3D12::DescribePsoCost(); !pso_cost.empty()) {
                     WriteDiag(pso_cost);

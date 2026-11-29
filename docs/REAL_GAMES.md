@@ -55,9 +55,12 @@ Compare against docs/PERF_DRAW.md (PC, draw_stress): GPU-thread us/draw = GPU ms
 
 Two sessions of the same game with `memory_ledger=1` in `LocalState\boot.cfg` (no other switch):
 
-1. **Session 1** (play >= 2 minutes): every minute `jadyx_diag.txt` gets `heaps:`, `memory map:`,
+1. **Session 1** (play >= 2 minutes, or until a low-headroom snapshot): every minute
+   `jadyx_diag.txt` gets `heaps:`, `memory map:`,
    `memory by owner:` and `heap ledger:` (live heap blocks by power-of-two size class, plus the 8
    block sizes holding the most bytes). Those sizes are saved to `jadyx\log\jadyx_alloc_sizes.txt`.
+   A low-headroom snapshot also emits `low headroom heap ledger:` and refreshes that file, so a run
+   that exhausts memory before the first minute can still provide the next session's watch list.
 2. **Session 2** (same game, same switch): the app watches those 8 sizes from boot, so the
    heartbeats log `alloc watch: <size> bytes from +0x...` for each one.
 3. On the PC with the same build's `jadyx.exe`/PDB:

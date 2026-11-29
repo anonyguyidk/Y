@@ -16,6 +16,7 @@
 #include "jadyx/input/uwp_input.h"
 #include "jadyx/input/uwp_controllers.h"
 #include "jadyx/storage/uwp_file_manager.h"
+#include "jadyx/storage/folder_browser.h"
 namespace Jadyx {
 /// The selected game's options page, when open.
 struct GameOptionsView {
@@ -57,6 +58,7 @@ struct LibraryView {
     std::size_t shelf_focus{};               ///< In `shelf`; its size is the import tile.
     bool filter_focus{};                     ///< The Library tab's focus is on the filter bar.
     ControllerBattery battery{};
+    const FolderBrowserView* folder_browser{}; ///< The modal in-app storage browser, when open.
 };
 /// What the pointer can press on the library screen.
 enum class LibraryHit : unsigned {
@@ -67,6 +69,7 @@ enum class LibraryHit : unsigned {
     UpdateAction,  ///< A row of the update page, or UpdateBackHit for its Back prompt.
     NetworkAction, ///< Full-screen network page: back, renew code, stop.
     UpdateNotice,  ///< The library's new-version notice: 0 opens the update page, 1 hides it.
+    FolderBrowserRow, ///< A row in the modal folder browser; underlying hits are disabled.
 };
 inline constexpr std::size_t UpdateBackHit = 99;
 /// A press: what, and which (the tab, the filter, the entry, the shelf position or the row).

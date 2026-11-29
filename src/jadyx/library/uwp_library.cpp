@@ -11,6 +11,7 @@
 #include "jadyx/storage/uwp_rom_storage.h"
 #include "jadyx/storage/storage_path.h"
 #include "jadyx/storage/uwp_file_manager.h"
+#include "jadyx/storage/uwp_folder_browser.h"
 #include "jadyx/storage/nsp_import.h"
 #include "jadyx/storage/portal_fault_log.h"
 
@@ -198,9 +199,13 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
     std::optional<LibraryTab> pressed_tab; // A tab the pointer chose.
     enum : unsigned { Up = 1, Down = 2, Play = 4, Quit = 8, Swap = 16, Zone = 32,
                       Refresh = 64, Panel = 128, Left = 256, Right = 512, AddFolder = 1024,
-                      Options = 2048, PreviousTab = 4096, NextTab = 8192, Pin = 16384, PreviousManagerTab = 32768, NextManagerTab = 65536 };
+                      Options = 2048, PreviousTab = 4096, NextTab = 8192, Pin = 16384, PreviousManagerTab = 32768, NextManagerTab = 65536,
+                      ChooseFolder = 131072 };
     using winrt::Windows::Storage::StorageFolder;
     winrt::Windows::Foundation::IAsyncOperation<StorageFolder> picker{nullptr};
+    UwpFolderBrowser folder_browser;
+    // Hidden still means active until the cancellable storage worker has been reaped by Poll().
+    const auto storage_picker_active = [&] { return picker != nullptr || folder_browser.Active(); };
     std::future<std::string> validation;
     std::jthread validation_worker;
     std::string selected_path;
@@ -310,6 +315,13 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         const auto scale = std::max(0.01f, std::min(width / 1280.0f, height / 720.0f));
         const float x = static_cast<float>((p.X * dpi - (width - 1280 * scale) / 2) / scale);
         const float y = static_cast<float>((p.Y * dpi - (height - 720 * scale) / 2) / scale);
+        if (folder_browser.Visible()) {
+            const auto hit = canvas->HitAt(x, y);
+            if (hit.hit == LibraryHit::FolderBrowserRow) folder_browser.Pointer(hit.index);
+            dirty = true;
+            e.Handled(true);
+            return;
+        }
         if (configuration.network_screen || configuration.confirm_import) {
             const auto hit = canvas->HitAt(x, y);
             if (hit.hit == LibraryHit::NetworkAction && hit.index < 3) {
@@ -419,7 +431,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                             std::nullopt;
             // A row of the category the list has focused opens it, like A would.
             if (target.hit == LibraryHit::SettingRow && !in_page) category = shown;
-            if (configuration.busy || picker != nullptr) {
+            if (configuration.busy || storage_picker_active()) {
             } else if (category && !(in_page && *category == shown)) {
                 // Another category: leave the open page and enter it.
                 system_page.open = configuration.files = settings = return_to_configuration = false;
@@ -523,6 +535,15 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         e.Handled(true);
     });
     auto wheel = window.PointerWheelChanged(winrt::auto_revoke, [&](auto&&, PointerEventArgs const& e) {
+        if (folder_browser.Visible()) {
+            const int delta = e.CurrentPoint().Properties().MouseWheelDelta();
+            if (delta) {
+                folder_browser.Handle(delta > 0 ? FolderBrowserInput::Up : FolderBrowserInput::Down);
+                dirty = true;
+            }
+            e.Handled(true);
+            return;
+        }
         if (configuration.network_screen) {
             const int delta = e.CurrentPoint().Properties().MouseWheelDelta();
             if (delta) { actions |= delta > 0 ? Left : Right; dirty = true; }
@@ -722,6 +743,42 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         future = task.get_future();
         scanner = std::jthread(std::move(task));
     };
+    auto start_import = [&](StorageFolder folder, FileImport kind) {
+        configuration.busy = true;
+        configuration.notice.clear();
+        import_progress.completed = 0;
+        import_progress.total = 0;
+        metadata_worker.request_stop();
+        std::packaged_task<std::string(std::stop_token)> task{
+            [folder = std::move(folder), kind, old_metadata = std::move(metadata_worker),
+             &import_progress](std::stop_token stop) mutable {
+                if (old_metadata.joinable()) old_metadata.join();
+                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                struct Uninitialize { ~Uninitialize() { winrt::uninit_apartment(); } } guard;
+                return ImportSystemFiles(folder, kind, import_progress, stop);
+            }};
+        storage_job = StorageJob::Files;
+        import_future = task.get_future();
+        import_worker = std::jthread(std::move(task));
+    };
+    auto authorize_folder = [&](FolderBrowserPurpose purpose) {
+        picker_kind = static_cast<unsigned>(purpose);
+        try {
+            // Windows still owns new grants. The in-app browser handles locations already
+            // available to the app and saved Future Access List identities without elevation.
+            winrt::Windows::Storage::Pickers::FolderPicker folder_picker;
+            folder_picker.SuggestedStartLocation(winrt::Windows::Storage::Pickers::PickerLocationId::ComputerFolder);
+            folder_picker.FileTypeFilter().Append(L"*");
+            picker = folder_picker.PickSingleFolderAsync();
+            if (picker_kind < 3)
+                configuration.notice = Tr(picker_kind == 0 ? T::PickGamesFolder :
+                                          picker_kind == 1 ? T::PickKeysFolder : T::PickFirmwareFolder);
+        } catch (...) {
+            if (picker_kind >= 3) options_notice = Tr(T::PickerOpenFailed);
+            else configuration.notice = Tr(T::PickerOpenFailed);
+            dirty = true;
+        }
+    };
     // Saves and applies the System page; the interface switches language on the next frame.
     auto apply_system_effect = [&](SystemPageEffect effect, std::chrono::steady_clock::time_point now) {
         switch (effect) {
@@ -849,7 +906,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
     while (true) {
         window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
         const auto now = std::chrono::steady_clock::now();
-        network_portal.SetUploadsAvailable(!configuration.busy && !picker && !validation.valid() &&
+        network_portal.SetUploadsAvailable(!configuration.busy && !storage_picker_active() && !validation.valid() &&
             !game_options.open && !content_session && !settings && !system_page.open &&
             updater.CurrentPhase() != Updates::Phase::Downloading && updater.CurrentPhase() != Updates::Phase::Verifying &&
             updater.CurrentPhase() != Updates::Phase::Preparing && updater.CurrentPhase() != Updates::Phase::Requested);
@@ -858,7 +915,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             if (update.revision != system_page.update.revision) dirty = true;
             system_page.update = std::move(update);
             if (system_page.updates_open && system_page.update.phase == Updates::Phase::Ready) {
-                const bool storage_idle = !configuration.busy && !picker && !validation.valid() &&
+                const bool storage_idle = !configuration.busy && !storage_picker_active() && !validation.valid() &&
                     !content_session && !loading && !setup_future.valid() &&
                     network_portal.BlockForLocalOperation();
                 updater.InstallIfReady(storage_idle);
@@ -907,7 +964,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 state.transfer.phase == "ready" ? StorageJob::PortalGame :
                 state.content.phase == "ready" ? std::optional{StorageJob::PortalContent} : std::nullopt;
             if (next_job && !configuration.busy && !loading &&
-                !setup_future.valid() && !picker && !validation.valid() && !content_session && !game_options.open) {
+                !setup_future.valid() && !storage_picker_active() && !validation.valid() && !content_session && !game_options.open) {
                 configuration.busy=true;
                 storage_job=*next_job;
                 import_progress.completed=0; import_progress.total=0;
@@ -1082,7 +1139,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                             else if (library) actions |= Refresh;
                             else if (!configuration.open) actions |= AddFolder;
                         }
-                        if (hit(GamepadButtons::Y)) actions |= library ? Pin : Refresh;
+                        if (hit(GamepadButtons::Y)) actions |= folder_browser.Visible() ? ChooseFolder : library ? Pin : Refresh;
                         if (hit(GamepadButtons::Menu)) actions |= Options;
                         if (hit(GamepadButtons::View)) actions |= Panel;
                         if (hit(GamepadButtons::LeftShoulder)) actions |= PreviousTab;
@@ -1117,6 +1174,43 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         }
         if (window_closed || QuitRequested()) return std::nullopt;
         if (actions && system_page.updated) { system_page.updated = false; dirty = true; }
+        const bool browser_owns_input = folder_browser.Visible();
+        dirty |= folder_browser.Poll(); // Poll after Close too, so its worker is reaped.
+        if (folder_browser.Busy()) dirty = true;
+        if (auto folder = folder_browser.TakeSelection()) {
+            switch (folder_browser.View().purpose) {
+            case FolderBrowserPurpose::Games: start_scan(*folder); break;
+            case FolderBrowserPurpose::Keys: start_import(*folder, FileImport::Keys); break;
+            case FolderBrowserPurpose::Firmware: start_import(*folder, FileImport::Firmware); break;
+            case FolderBrowserPurpose::Content:
+                // The management page may have closed while storage was slow.
+                if (content_session) content_session->AuthorizeFolder(*folder);
+                break;
+            case FolderBrowserPurpose::Mods:
+                if (mod_session) mod_session->AddFolder(*folder);
+                break;
+            }
+            previous = {};
+            stick_navigation.Reset(); manager_dpad.Reset(); trigger_tabs.Reset();
+            dirty = true;
+        }
+        if (folder_browser.TakeAuthorizationRequest()) authorize_folder(folder_browser.View().purpose);
+        if (browser_owns_input) {
+            if (folder_browser.Visible()) {
+                const auto send = [&](unsigned bits, FolderBrowserInput input) {
+                    if (actions & bits) folder_browser.Handle(input);
+                };
+                send(Up, FolderBrowserInput::Up);
+                send(Down, FolderBrowserInput::Down);
+                send(Play, FolderBrowserInput::Confirm);
+                send(Quit, FolderBrowserInput::Back);
+                send(Refresh | Swap, FolderBrowserInput::Refresh);
+                send(AddFolder | ChooseFolder, FolderBrowserInput::Choose);
+            }
+            dirty |= actions != 0;
+            actions = 0;
+            pressed_tab.reset(); requested_game_option.reset(); requested_manager_tab.reset();
+        }
         if(import_progress.confirmation.load()&&!configuration.confirm_import){
             std::lock_guard lock{import_progress.review_mutex};configuration.review_text=import_progress.review_text;
             configuration.confirm_import=true;configuration.network_action=0;dirty=true;
@@ -1167,23 +1261,8 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                     else if (folder && picker_kind == 3 && content_session) content_session->AuthorizeFolder(folder);
                     else if (folder && picker_kind == 4 && mod_session) mod_session->AddFolder(folder);
                     else if (picker_kind >= 3) {} // A page's folder whose page closed meanwhile.
-                    else if (folder) {
-                        configuration.busy = true;
-                        configuration.notice.clear();
-                        import_progress.completed = 0;
-                        import_progress.total = 0;
-                        metadata_worker.request_stop();
-                        std::packaged_task<std::string(std::stop_token)> task{
-                            [folder, kind = picker_kind, old_metadata = std::move(metadata_worker), &import_progress](std::stop_token stop) mutable {
-                                if (old_metadata.joinable()) old_metadata.join();
-                                winrt::init_apartment(winrt::apartment_type::multi_threaded);
-                                struct Uninitialize { ~Uninitialize() { winrt::uninit_apartment(); } } guard;
-                                return ImportSystemFiles(folder, kind == 1 ? FileImport::Keys : FileImport::Firmware, import_progress, stop);
-                            }};
-                        storage_job = StorageJob::Files;
-                        import_future = task.get_future();
-                        import_worker = std::jthread(std::move(task));
-                    } else { configuration.notice = Tr(T::SelectionCancelled); dirty = true; }
+                    else if (folder) start_import(folder, picker_kind == 1 ? FileImport::Keys : FileImport::Firmware);
+                    else if (picker_kind < 3) { configuration.notice = Tr(T::SelectionCancelled); dirty = true; }
                 } catch (const winrt::hresult_error& e) {
                     configuration.notice = I18n::Format(T::FolderPickFailed, {e.message()}); dirty = true;
                 }
@@ -1313,7 +1392,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 const auto action = items[system_page.update_row];
                 // Reserve local storage admission atomically against incoming browser uploads.
                 const bool mutation = action == A::Download || action == A::Install || action == A::Cancel;
-                if (mutation && (configuration.busy || picker || validation.valid() || content_session || !network_portal.BlockForLocalOperation())) {
+                if (mutation && (configuration.busy || storage_picker_active() || validation.valid() || content_session || !network_portal.BlockForLocalOperation())) {
                     system_page.update.error = Updates::Error::Busy;
                 } else switch (action) {
                 case A::Notes: system_page.update_detail=1; system_page.update_scroll=0; break;
@@ -1349,7 +1428,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         if (!system_page.updates_open && actions &&
             (updater.CurrentPhase() == Updates::Phase::Downloading || updater.CurrentPhase() == Updates::Phase::Verifying)) updater.Pause();
         const bool top_level = !settings && !system_page.open && !configuration.files && !configuration.busy &&
-                               !picker && !validation.valid() && !game_options.open && !missing_content;
+                               !storage_picker_active() && !validation.valid() && !game_options.open && !missing_content;
         if (pressed_tab) {
             // A primary tab pops idle management pages. Never interrupt an import/install.
             if (game_options.open && (!content_session || !content_session->Busy()) &&
@@ -1364,13 +1443,13 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 switch_tab(*pressed_tab);
             }
             if (top_level || *pressed_tab == LibraryTab::Settings || tab == LibraryTab::Settings) {
-                if (!game_options.open && !configuration.busy && !picker && !validation.valid()) switch_tab(*pressed_tab);
+                if (!game_options.open && !configuration.busy && !storage_picker_active() && !validation.valid()) switch_tab(*pressed_tab);
             }
             pressed_tab.reset();
         }
         const bool settings_page = tab == LibraryTab::Settings && (settings || system_page.open || configuration.files) &&
                                    !panel.keyboard.open && !panel.expanded && !system_page.name_editor &&
-                                   !configuration.busy && !picker && !validation.valid() && !game_options.open &&
+                                   !configuration.busy && !storage_picker_active() && !validation.valid() && !game_options.open &&
                                    !missing_content;
         if ((top_level || settings_page) && (actions & (PreviousTab | NextTab))) {
             constexpr auto count = static_cast<unsigned>(LibraryTab::Count);
@@ -1401,7 +1480,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         const bool on_game = tab == LibraryTab::Home ||
                              (tab == LibraryTab::Library && !filter_focus && shelf_focus < shelf.size());
         if (actions & Options && on_game && !game_options.open && !settings && !configuration.open &&
-            !panel.keyboard.open && !loading && !picker && !validation.valid() && !scan.entries.empty()) {
+            !panel.keyboard.open && !loading && !storage_picker_active() && !validation.valid() && !scan.entries.empty()) {
             if (!network_portal.BlockForLocalOperation()) {
                 notice=Tr(T::NetworkBusy); actions=0; dirty=true;
             } else {
@@ -1423,7 +1502,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             }
             const bool mods_active = game_options.page == GameOption::Mods && mod_session;
             const bool cheats_active = game_options.page == GameOption::Cheats && cheat_session;
-            const bool can_switch = !configuration.open && !picker && (!content_session || !content_session->Busy()) &&
+            const bool can_switch = !configuration.open && !storage_picker_active() && (!content_session || !content_session->Busy()) &&
                 (!mods_active || (!mod_session->Busy() && mod_session->Downloads().empty()));
             const bool has_manager_tabs = mods_active ||
                 (cheats_active && Cheats::CheatTabCount(cheat_session->Catalog()) > 0);
@@ -1578,13 +1657,9 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 send(Play, Content::Input::Confirm); send(Swap | AddFolder, Content::Input::Import);
                 send(PreviousManagerTab | NextManagerTab, Content::Input::Storage); send(Refresh, Content::Input::Refresh);
                 send(Quit, Content::Input::Back);
-                if (content_session && content_session->TakeAuthorizeRequest() && !picker) {
-                    try {
-                        winrt::Windows::Storage::Pickers::FolderPicker folder_picker;
-                        folder_picker.SuggestedStartLocation(winrt::Windows::Storage::Pickers::PickerLocationId::ComputerFolder);
-                        folder_picker.FileTypeFilter().Append(L"*"); picker_kind = 3;
-                        picker = folder_picker.PickSingleFolderAsync();
-                    } catch (...) { options_notice = Tr(T::PickerOpenFailed); }
+                if (content_session && !storage_picker_active() && content_session->TakeAuthorizeRequest()) {
+                    folder_browser.Open(FolderBrowserPurpose::Content);
+                    dirty = true;
                 }
                 dirty |= actions != 0;
             } else if (game_options.page == GameOption::Mods && mod_session) {
@@ -1704,14 +1779,9 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 send(Refresh, Mods::ModsInput::Menu);
                 send(Options, Mods::ModsInput::Start);
                 send(Quit, Mods::ModsInput::Back);
-                if (mod_session && mod_session->TakeFolderRequest() && !picker) {
-                    try {
-                        winrt::Windows::Storage::Pickers::FolderPicker folder_picker;
-                        folder_picker.SuggestedStartLocation(winrt::Windows::Storage::Pickers::PickerLocationId::ComputerFolder);
-                        folder_picker.FileTypeFilter().Append(L"*");
-                        picker_kind = 4;
-                        picker = folder_picker.PickSingleFolderAsync();
-                    } catch (...) { options_notice = Tr(T::PickerOpenFailed); }
+                if (mod_session && !storage_picker_active() && mod_session->TakeFolderRequest()) {
+                    folder_browser.Open(FolderBrowserPurpose::Mods);
+                    dirty = true;
                 }
                 dirty |= actions != 0;
             } else if (game_options.page == GameOption::Cheats && cheat_session && (actions || requested_manager_tab)) {
@@ -1815,12 +1885,12 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             else return std::nullopt;
         }
         if (actions & Panel && !configuration.open) { settings = !settings; panel.keyboard.open = panel.keyboard.capturing = false; panel.expanded = false; dirty = true; }
-        if (actions & AddFolder && !settings && !picker && !configuration.busy && !validation.valid() &&
+        if (actions & AddFolder && !settings && !storage_picker_active() && !configuration.busy && !validation.valid() &&
             !configuration.open)
             switch_tab(LibraryTab::Settings);
         // The import tile opens the file manager on the Settings tab.
         if (actions & Play && tab == LibraryTab::Library && !filter_focus && shelf_focus >= shelf.size() &&
-            LibraryLayout::HasImportTile(filter) && !settings && !configuration.open && !picker &&
+            LibraryLayout::HasImportTile(filter) && !settings && !configuration.open && !storage_picker_active() &&
             !validation.valid()) {
             switch_tab(LibraryTab::Settings);
             configuration.files = true;
@@ -1829,7 +1899,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         }
         // The configuration closed itself (Back): its tab goes with it.
         if (tab == LibraryTab::Settings && !configuration.open && !settings) { tab = LibraryTab::Home; dirty = true; }
-        if (configuration.open && !settings && !picker && !configuration.busy) {
+        if (configuration.open && !settings && !storage_picker_active() && !configuration.busy) {
             const auto count = ConfigurationRowCount(configuration);
             if (actions & Up) configuration.selected = (configuration.selected + count - 1) % count;
             if (actions & Down) configuration.selected = (configuration.selected + 1) % count;
@@ -1900,15 +1970,8 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                         configuration.selected = 0; refresh_setup(); start_scan();
                     } catch (...) { configuration.notice = Tr(T::FolderRemoveFailed); }
                 } else {
-                    picker_kind = static_cast<unsigned>(configuration.selected);
-                    try {
-                        winrt::Windows::Storage::Pickers::FolderPicker folder_picker;
-                        folder_picker.SuggestedStartLocation(winrt::Windows::Storage::Pickers::PickerLocationId::ComputerFolder);
-                        folder_picker.FileTypeFilter().Append(L"*");
-                        picker = folder_picker.PickSingleFolderAsync();
-                        configuration.notice = Tr(picker_kind == 0 ? T::PickGamesFolder :
-                                                  picker_kind == 1 ? T::PickKeysFolder : T::PickFirmwareFolder);
-                    } catch (...) { configuration.notice = Tr(T::PickerOpenFailed); }
+                    folder_browser.Open(static_cast<FolderBrowserPurpose>(configuration.selected));
+                    configuration.notice.clear();
                 }
                 dirty = true;
             }
@@ -1946,7 +2009,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             if (scan.limited) notice = Tr(T::ScanLimit);
             dirty = true;
         }
-        if (!auto_pick.empty() && !configuration.open && !loading && !picker && !validation.valid()) {
+        if (!auto_pick.empty() && !configuration.open && !loading && !storage_picker_active() && !validation.valid()) {
             if (auto_pick_at == std::chrono::steady_clock::time_point{})
                 auto_pick_at = std::chrono::steady_clock::now() + std::chrono::seconds{2};
             if (std::chrono::steady_clock::now() >= auto_pick_at) {
@@ -1961,10 +2024,12 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             }
         }
         if (actions & Play && on_game && !configuration.open && !settings && !panel.keyboard.open && !loading &&
+            !storage_picker_active() &&
             !scan.entries.empty() && !network_portal.BlockForLocalOperation()) {
             notice=Tr(T::NetworkBusy); actions &= ~Play; dirty=true;
         }
         if (actions & Play && on_game && !configuration.open && !settings && !panel.keyboard.open && !loading &&
+            !storage_picker_active() &&
             !scan.entries.empty()) {
             network_portal.Stop();
             selected_path = scan.entries[selected].launch_path;
@@ -2115,7 +2180,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             controller_notice_until = saved ? now + std::chrono::seconds{3} :
                                              std::chrono::steady_clock::time_point::max();
         }
-        if (actions & Refresh && !loading && !picker && !validation.valid()) start_scan();
+        if (actions & Refresh && !loading && !storage_picker_active() && !validation.valid()) start_scan();
         if (!configuration.busy && metadata.valid() && metadata.wait_for(std::chrono::seconds{0}) == std::future_status::ready) {
             try {
                 auto batch = metadata.get();
@@ -2240,7 +2305,8 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             }
             canvas->Draw({scan, selected, loading, settings, setting_row, options, notice, panel,
                           configuration, system_page, options_view, missing_content, rail, tab, filter,
-                          &shelf, shelf_focus, filter_focus, battery});
+                          &shelf, shelf_focus, filter_focus, battery,
+                          folder_browser.Visible() ? &folder_browser.View() : nullptr});
             dirty = false;
         }
         // A drawn frame already waited for the display in Present(1); sleeping after it too made

@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <future>
+#include <optional>
+#include <thread>
+#include <vector>
+#include <winrt/Windows.Storage.h>
+#include "jadyx/storage/folder_browser.h"
+
+namespace Jadyx {
+
+// One cancellable storage job at a time. Results are tagged with a generation: closing and
+// reopening while a removable drive is slow cannot install an old listing or choose an old
+// folder. The public methods and View() are UI-thread only; workers never touch the view.
+class UwpFolderBrowser {
+public:
+    struct Entry;
+
+    UwpFolderBrowser() = default;
+    ~UwpFolderBrowser();
+    UwpFolderBrowser(const UwpFolderBrowser&) = delete;
+    UwpFolderBrowser& operator=(const UwpFolderBrowser&) = delete;
+
+    void Open(FolderBrowserPurpose purpose);
+    void Close();
+    bool Poll();
+    void Handle(FolderBrowserInput input);
+    void Pointer(std::size_t row);
+
+    [[nodiscard]] bool Visible() const { return view.open; }
+    [[nodiscard]] bool Busy() const { return pending.valid(); }
+    [[nodiscard]] bool Active() const { return Visible() || Busy(); }
+    [[nodiscard]] const FolderBrowserView& View() const { return view; }
+    std::optional<winrt::Windows::Storage::StorageFolder> TakeSelection();
+    bool TakeAuthorizationRequest();
+
+private:
+    struct Result;
+    enum class Operation { Initial, Roots, List, Parent, Refresh, Choose };
+
+    void Start(Operation operation, winrt::Windows::Storage::StorageFolder folder = nullptr);
+    void Apply(FolderBrowserEffect effect);
+
+    FolderBrowserView view;
+    std::vector<Entry> entries;
+    winrt::Windows::Storage::StorageFolder current{nullptr};
+    std::optional<winrt::Windows::Storage::StorageFolder> selected_folder;
+    std::future<Result> pending;
+    std::jthread worker;
+    std::uint64_t generation{};
+    bool authorization_requested{};
+};
+} // namespace Jadyx

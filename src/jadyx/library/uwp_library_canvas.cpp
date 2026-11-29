@@ -204,6 +204,7 @@ public:
         }
         if (!view.game_options.game) management_collapse.Snap(0);
         if (view.missing_content) Content::DrawMissingContent(*this);
+        if (view.folder_browser) DrawFolderBrowser(*view.folder_browser);
         // A text whose fallback font the system cannot read (0x8007067D, now and then on the
         // console) fails the frame, not the library: the next frame draws again.
         if (const HRESULT drawn = target->EndDraw(); FAILED(drawn)) {
@@ -414,6 +415,60 @@ private:
     }
     void AddHit(float x, float y, float w, float h, LibraryHit hit, std::size_t index = 0) {
         hits.push_back({D2D1::RectF(x, y, x + w, y + h), {hit, index}});
+    }
+    void DrawFolderBrowser(const FolderBrowserView& browser) {
+        // This is a modal, not another page: no underlying header, tile, or manager hit survives.
+        hits.clear();
+        Round(0, 0, 1280, 720, 0, Palette::Canvas, 0.82f);
+        Card(140, 58, 1000, 604, 20);
+        auto title = T::FolderBrowserTitle;
+        switch (browser.purpose) {
+        case FolderBrowserPurpose::Games: title = T::AddGamesFolder; break;
+        case FolderBrowserPurpose::Keys: title = T::ImportKeys; break;
+        case FolderBrowserPurpose::Firmware: title = T::ImportFirmware; break;
+        case FolderBrowserPurpose::Content: title = T::ContentAuthorize; break;
+        case FolderBrowserPurpose::Mods: title = T::ModsAddFolder; break;
+        }
+        Type(Tr(title), TypeRole::HeadlineLarge, 180, 86, 820, Palette::Text);
+        if (browser.loading)
+            Type(Tr(T::LoadingTitle), TypeRole::LabelLarge, 990, 100, 130, Palette::TextSecondary, 1, TextAlign::Trailing);
+        Type(Tr(T::FolderBrowserHint), TypeRole::Body, 180, 140, 920, Palette::TextSecondary);
+        Type(browser.location, TypeRole::BodyLarge, 180, 180, 920, Palette::TextHint);
+        const auto count = FolderBrowser::RowCount(browser);
+        const auto first = FolderBrowser::FirstRow(browser);
+        const auto shown = std::min(FolderBrowser::VisibleRows, count - first);
+        for (std::size_t n = 0; n < shown; ++n) {
+            const auto row = first + n;
+            const float y = 218 + static_cast<float>(n) * 52;
+            const bool focused = row == browser.selected;
+            const bool choose = row == FolderBrowser::ButtonRow(browser, FolderBrowser::SelectButton);
+            const bool cancel = row == FolderBrowser::ButtonRow(browser, FolderBrowser::CancelButton);
+            const bool disabled = choose && !browser.can_choose;
+            Round(180, y, 920, 44, 10, focused && !disabled ? Palette::Accent : Palette::Surface);
+            if (focused && disabled) Outline(180.5f, y + 0.5f, 919, 43, 10, 0xffffff, 0.5f, 1.5f);
+            const auto color = disabled ? Palette::TextHint : focused ? Palette::OnAccent : Palette::Text;
+            std::wstring label;
+            std::wstring detail;
+            if (row == 0) {
+                label = Tr(browser.roots ? T::FolderBrowserRefresh : T::FolderBrowserParent);
+            } else if (row <= browser.entries.size()) {
+                label = browser.entries[row - 1].name;
+                detail = browser.entries[row - 1].detail;
+            } else if (browser.roots && row == FolderBrowser::ButtonRow(browser, FolderBrowser::AuthorizeButton)) {
+                label = Tr(T::FolderBrowserAuthorize);
+            } else if (choose) {
+                label = Tr(T::FolderBrowserSelect);
+            } else if (cancel) {
+                label = Tr(T::Cancel);
+            }
+            Type(label, TypeRole::BodyLarge, 202, y + (detail.empty() ? 11 : 3), 876, color);
+            if (!detail.empty()) Type(detail, TypeRole::Caps, 202, y + 28, 876, color);
+            AddHit(180, y, 920, 44, LibraryHit::FolderBrowserRow, row);
+        }
+        if (browser.entries.empty())
+            Type(Tr(T::FolderBrowserEmpty), TypeRole::Body, 202, 462, 876, Palette::TextSecondary);
+        if (!browser.notice.empty())
+            Type(browser.notice, TypeRole::Body, 180, 548, 920, Palette::Warning, 1, TextAlign::Leading, 4);
     }
     /// A segment's place in a segmented control.
     struct Segment {

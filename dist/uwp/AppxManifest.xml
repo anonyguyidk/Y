@@ -62,6 +62,24 @@
         <!-- The splash art is transparent: this colour fills the whole screen behind it. -->
         <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#000000" />
       </uap:VisualElements>
+      <Extensions>
+        <!-- Only formats with a reader/import path in this build. Folder grants still govern
+             traversal; removableStorage does not grant arbitrary executable or document access. -->
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="jadyx-content">
+            <uap:SupportedFileTypes>
+              <uap:FileType>.nsp</uap:FileType>
+              <uap:FileType>.xci</uap:FileType>
+              <uap:FileType>.nro</uap:FileType>
+              <uap:FileType>.nca</uap:FileType>
+              <uap:FileType>.keys</uap:FileType>
+              <uap:FileType>.zip</uap:FileType>
+              <uap:FileType>.7z</uap:FileType>
+              <uap:FileType>.rar</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>
     </Application>
   </Applications>
 
@@ -70,6 +88,8 @@
          MapViewOfFileFromApp for the AppContainer. Without it dynarmic cannot mark JIT pages
          executable and common/host_memory.cpp cannot map the emulated DRAM. -->
     <Capability Name="codeGeneration" />
+    <!-- Removable devices expose only the associated formats above; no broad filesystem claim. -->
+    <uap:Capability Name="removableStorage" />
     <!-- core/network_interface + the NS services touch sockets on startup. -->
     <Capability Name="internetClient" />
     <!-- User-started library portal: receive HTTP connections from the local network. -->

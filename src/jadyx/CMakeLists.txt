@@ -42,6 +42,9 @@ add_executable(jadyx WIN32
     storage/shader_share.h
     storage/uwp_rom_storage.cpp
     storage/uwp_rom_storage.h
+    storage/browser_grant.h
+    storage/uwp_browser_grant.cpp
+    storage/uwp_browser_grant.h
     storage/folder_browser.h
     storage/uwp_folder_browser.cpp
     storage/uwp_folder_browser.h

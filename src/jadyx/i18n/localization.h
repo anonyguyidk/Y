@@ -41,6 +41,7 @@ enum class Text : std::uint16_t {
     ScanLimit,
     MetadataFailed,
     FolderAuthFailed,
+    FolderGrantSaveFailed,
     GameLoadFailed,
     GameStoppedGpu,
     LibraryScanFailed,

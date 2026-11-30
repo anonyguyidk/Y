@@ -30,6 +30,11 @@ public:
     UwpFolderBrowser& operator=(const UwpFolderBrowser&) = delete;
 
     void Open(FolderBrowserPurpose purpose);
+    // Return from the system picker without starting the import/scan until the user confirms.
+    // A null folder opens locations; a notice remains visible in the resumed browser.
+    void Resume(FolderBrowserPurpose purpose,
+                winrt::Windows::Storage::StorageFolder folder = nullptr,
+                std::wstring notice = {});
     void Close();
     bool Poll();
     void Handle(FolderBrowserInput input);
@@ -40,6 +45,7 @@ public:
     [[nodiscard]] bool Active() const { return Visible() || Busy(); }
     [[nodiscard]] const FolderBrowserView& View() const { return view; }
     std::optional<winrt::Windows::Storage::StorageFolder> TakeSelection();
+    std::wstring TakeSelectionNotice();
     bool TakeAuthorizationRequest();
 
 private:
@@ -54,13 +60,21 @@ private:
     };
     enum class Operation { Initial, Roots, List, Parent, Refresh, Choose };
 
-    void Start(Operation operation, winrt::Windows::Storage::StorageFolder folder = nullptr);
+    void Start(Operation operation, winrt::Windows::Storage::StorageFolder folder = nullptr,
+               std::wstring notice = {});
     void Apply(FolderBrowserEffect effect);
+
+    struct Deferred {
+        winrt::Windows::Storage::StorageFolder folder{nullptr};
+        std::wstring notice;
+    };
 
     FolderBrowserView view;
     std::vector<Entry> entries;
     winrt::Windows::Storage::StorageFolder current{nullptr};
     std::optional<winrt::Windows::Storage::StorageFolder> selected_folder;
+    std::wstring selection_notice;
+    std::optional<Deferred> deferred;
     std::future<Result> pending;
     std::jthread worker;
     std::uint64_t generation{};

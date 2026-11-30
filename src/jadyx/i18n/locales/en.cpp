@@ -97,6 +97,7 @@ const Catalog EnglishCatalog = MakeCatalog({
     {Text::ScanLimit, L"Scan limit reached: 10000 entries, 5 levels."},
     {Text::MetadataFailed, L"Some games' details couldn't be read."},
     {Text::FolderAuthFailed, L"Couldn't authorize or recover the folder: {0}"},
+    {Text::FolderGrantSaveFailed, L"The folder is usable, but Windows couldn't remember its authorization: {0}"},
     {Text::GameLoadFailed, L"The game couldn't be loaded. Check the USB drive, permissions and game data."},
     {Text::GameStoppedGpu, L"The game stopped because of a graphics failure or lack of memory."},
     {Text::LibraryScanFailed, L"Some game folders couldn't be read. Check the USB drive and its permissions."},

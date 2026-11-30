@@ -12,7 +12,9 @@
 #include <winrt/Windows.Storage.AccessCache.h>
 #include <winrt/Windows.Storage.Search.h>
 #include "jadyx/i18n/localization.h"
+#include "jadyx/storage/browser_grant.h"
 #include "jadyx/storage/storage_path.h"
+#include "jadyx/storage/uwp_browser_grant.h"
 #include "jadyx/storage/uwp_rom_storage.h"
 
 namespace Jadyx {
@@ -24,7 +26,6 @@ using I18n::Tr;
 using T = I18n::Text;
 constexpr unsigned PageSize = 64;
 constexpr unsigned MaxEntries = 10000;
-constexpr wchar_t InitialLocation[] = L"D:\\DevelopmentFiles";
 
 struct Apartment {
     Apartment() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
@@ -133,7 +134,9 @@ UwpFolderBrowser::~UwpFolderBrowser() {
 
 void UwpFolderBrowser::Open(FolderBrowserPurpose purpose) {
     ++generation;
+    deferred.reset();
     selected_folder.reset();
+    selection_notice.clear();
     current = nullptr;
     entries.clear();
     view = {.open = true, .loading = true, .roots = true, .can_choose = false,
@@ -143,8 +146,28 @@ void UwpFolderBrowser::Open(FolderBrowserPurpose purpose) {
     else Start(Operation::Initial);
 }
 
+void UwpFolderBrowser::Resume(FolderBrowserPurpose purpose, StorageFolder folder, std::wstring notice) {
+    ++generation;
+    selected_folder.reset();
+    selection_notice.clear();
+    current = nullptr;
+    entries.clear();
+    view = {.open = true, .loading = true, .roots = !folder, .can_choose = false,
+            .generation = generation, .purpose = purpose,
+            .location = std::wstring{Tr(T::FolderBrowserLocations)}};
+    if (Busy()) {
+        deferred = Deferred{std::move(folder), std::move(notice)};
+        worker.request_stop();
+    } else {
+        const auto operation = folder ? Operation::List : Operation::Roots;
+        Start(operation, std::move(folder), std::move(notice));
+    }
+}
+
 void UwpFolderBrowser::Close() {
     ++generation;
+    deferred.reset();
+    selection_notice.clear();
     view.open = false;
     view.loading = false;
     current = nullptr;
@@ -153,56 +176,61 @@ void UwpFolderBrowser::Close() {
     if (Busy()) worker.request_stop();
 }
 
-void UwpFolderBrowser::Start(Operation operation, StorageFolder folder) {
+void UwpFolderBrowser::Start(Operation operation, StorageFolder folder, std::wstring notice) {
     if (Busy() || !view.open) return;
     ++generation;
     view.generation = generation;
     view.loading = true;
-    view.notice.clear();
+    view.notice = notice;
     const auto ticket = generation;
     std::packaged_task<Result(std::stop_token)> task{
-        [operation, folder = std::move(folder), ticket](std::stop_token stop) mutable {
+        [operation, folder = std::move(folder), ticket, notice = std::move(notice)](std::stop_token stop) mutable {
             Apartment apartment;
-            Result result{.generation = ticket};
+            Result result{.generation = ticket, .notice = std::move(notice)};
             try {
                 if (operation == Operation::Choose) {
-                    if (!stop.stop_requested()) result.selection = std::move(folder);
+                    if (!stop.stop_requested()) {
+                        try {
+                            RememberBrowserFolder(folder);
+                        } catch (const winrt::hresult_error& error) {
+                            result.notice = I18n::Format(T::FolderGrantSaveFailed, {error.message()});
+                        } catch (const std::exception&) {
+                            result.notice = I18n::Format(T::FolderGrantSaveFailed,
+                                                         {Tr(T::FolderBrowserAccessDenied)});
+                        }
+                        result.selection = std::move(folder);
+                    }
                     return result;
                 }
                 if (operation == Operation::Initial) {
-                    for (const auto& source : ContentFolderSources()) {
-                        if (stop.stop_requested()) break;
+                    auto restored = RestoreBrowserFolder(stop);
+                    if (restored.folder && !stop.stop_requested()) {
                         try {
-                            auto granted = ResolveSource(source.path);
-                            if (granted && Lower(FolderPath(granted)) == Lower(InitialLocation)) {
-                                result.current = granted;
-                                result.entries = List(granted, stop);
-                                result.location = FolderPath(granted);
-                                return result;
-                            }
-                        } catch (...) {}
+                            result.entries = List(restored.folder, stop);
+                            result.location = FolderPath(restored.folder);
+                            result.current = std::move(restored.folder);
+                            result.notice = std::move(restored.notice);
+                            return result;
+                        } catch (const winrt::hresult_error& error) {
+                            if (restored.dedicated &&
+                                BrowserGrant::InvalidGrantError(static_cast<std::uint32_t>(error.code().value)))
+                                RemoveBrowserFolder();
+                            restored.error = ErrorMessage(error);
+                        } catch (const std::exception&) {
+                            restored.error = Tr(T::FolderBrowserAccessDenied);
+                        }
                     }
-                    try {
-                        auto initial = StorageFolder::GetFolderFromPathAsync(InitialLocation).get();
-                        result.current = initial;
-                        result.entries = List(initial, stop);
-                        result.location = FolderPath(initial);
-                        return result;
-                    } catch (const winrt::hresult_error& error) {
-                        result.roots = true;
-                        result.location = Tr(T::FolderBrowserLocations);
-                        result.notice = I18n::Format(T::FolderBrowserStartUnavailable,
-                                                     {InitialLocation, ErrorMessage(error)});
-                        result.entries = Roots(stop);
-                        return result;
-                    } catch (const std::exception&) {
-                        result.roots = true;
-                        result.location = Tr(T::FolderBrowserLocations);
-                        result.notice = I18n::Format(T::FolderBrowserStartUnavailable,
-                                                     {InitialLocation, Tr(T::FolderBrowserAccessDenied)});
-                        result.entries = Roots(stop);
-                        return result;
+                    result.roots = true;
+                    result.location = Tr(T::FolderBrowserLocations);
+                    result.notice = I18n::Format(
+                        T::FolderBrowserStartUnavailable,
+                        {restored.path, restored.error.empty() ? Tr(T::FolderBrowserAccessDenied) : restored.error});
+                    if (!restored.notice.empty()) {
+                        result.notice += L" ";
+                        result.notice += restored.notice;
                     }
+                    result.entries = Roots(stop);
+                    return result;
                 }
                 if (operation == Operation::Roots || (operation == Operation::Refresh && !folder)) {
                     result.roots = true;
@@ -243,11 +271,20 @@ bool UwpFolderBrowser::Poll() {
     pending = {};
     if (result.generation != generation) {
         // Close/reopen while a device was slow: the stale result cannot close the new browser.
-        if (view.open && view.loading) Start(Operation::Initial);
+        if (view.open && view.loading) {
+            if (deferred) {
+                auto resume = std::exchange(deferred, std::nullopt);
+                const auto operation = resume->folder ? Operation::List : Operation::Roots;
+                Start(operation, std::move(resume->folder), std::move(resume->notice));
+            } else {
+                Start(Operation::Initial);
+            }
+        }
         return true;
     }
     if (result.selection) {
         selected_folder = std::move(result.selection);
+        selection_notice = std::move(result.notice);
         view.open = view.loading = false;
         current = nullptr;
         entries.clear();
@@ -308,6 +345,8 @@ std::optional<StorageFolder> UwpFolderBrowser::TakeSelection() {
     if (result) view.open = false;
     return result;
 }
+
+std::wstring UwpFolderBrowser::TakeSelectionNotice() { return std::exchange(selection_notice, std::wstring{}); }
 
 bool UwpFolderBrowser::TakeAuthorizationRequest() { return std::exchange(authorization_requested, false); }
 } // namespace Jadyx

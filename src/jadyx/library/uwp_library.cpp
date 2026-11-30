@@ -12,6 +12,7 @@
 #include "jadyx/storage/storage_path.h"
 #include "jadyx/storage/uwp_file_manager.h"
 #include "jadyx/storage/uwp_folder_browser.h"
+#include "jadyx/storage/uwp_browser_grant.h"
 #include "jadyx/storage/nsp_import.h"
 #include "jadyx/storage/portal_fault_log.h"
 
@@ -774,8 +775,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 configuration.notice = Tr(picker_kind == 0 ? T::PickGamesFolder :
                                           picker_kind == 1 ? T::PickKeysFolder : T::PickFirmwareFolder);
         } catch (...) {
-            if (picker_kind >= 3) options_notice = Tr(T::PickerOpenFailed);
-            else configuration.notice = Tr(T::PickerOpenFailed);
+            folder_browser.Resume(purpose, nullptr, Tr(T::PickerOpenFailed));
             dirty = true;
         }
     };
@@ -1178,7 +1178,9 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         dirty |= folder_browser.Poll(); // Poll after Close too, so its worker is reaped.
         if (folder_browser.Busy()) dirty = true;
         if (auto folder = folder_browser.TakeSelection()) {
-            switch (folder_browser.View().purpose) {
+            const auto purpose = folder_browser.View().purpose;
+            auto selection_notice = folder_browser.TakeSelectionNotice();
+            switch (purpose) {
             case FolderBrowserPurpose::Games: start_scan(*folder); break;
             case FolderBrowserPurpose::Keys: start_import(*folder, FileImport::Keys); break;
             case FolderBrowserPurpose::Firmware: start_import(*folder, FileImport::Firmware); break;
@@ -1189,6 +1191,13 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
             case FolderBrowserPurpose::Mods:
                 if (mod_session) mod_session->AddFolder(*folder);
                 break;
+            }
+            if (!selection_notice.empty()) {
+                if (static_cast<unsigned>(purpose) < 3) configuration.notice = std::move(selection_notice);
+                else {
+                    options_notice = std::move(selection_notice);
+                    options_notice_until = now + std::chrono::seconds{6};
+                }
             }
             previous = {};
             stick_navigation.Reset(); manager_dpad.Reset(); trigger_tabs.Reset();
@@ -1255,17 +1264,26 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
         if (picker) {
             actions = 0; // The system picker owns input until it returns.
             if (picker.Status() != winrt::Windows::Foundation::AsyncStatus::Started) {
+                const auto purpose = static_cast<FolderBrowserPurpose>(picker_kind);
                 try {
                     auto folder = picker.GetResults();
-                    if (folder && picker_kind == 0) start_scan(folder);
-                    else if (folder && picker_kind == 3 && content_session) content_session->AuthorizeFolder(folder);
-                    else if (folder && picker_kind == 4 && mod_session) mod_session->AddFolder(folder);
-                    else if (picker_kind >= 3) {} // A page's folder whose page closed meanwhile.
-                    else if (folder) start_import(folder, picker_kind == 1 ? FileImport::Keys : FileImport::Firmware);
-                    else if (picker_kind < 3) { configuration.notice = Tr(T::SelectionCancelled); dirty = true; }
+                    std::wstring notice;
+                    if (folder) {
+                        try {
+                            RememberBrowserFolder(folder);
+                        } catch (const winrt::hresult_error& e) {
+                            notice = I18n::Format(T::FolderGrantSaveFailed, {e.message()});
+                        } catch (const std::exception&) {
+                            notice = I18n::Format(T::FolderGrantSaveFailed,
+                                                  {Tr(T::FolderBrowserAccessDenied)});
+                        }
+                    }
+                    folder_browser.Resume(purpose, folder,
+                                          folder ? std::move(notice) : Tr(T::SelectionCancelled));
                 } catch (const winrt::hresult_error& e) {
-                    configuration.notice = I18n::Format(T::FolderPickFailed, {e.message()}); dirty = true;
+                    folder_browser.Resume(purpose, nullptr, I18n::Format(T::FolderPickFailed, {e.message()}));
                 }
+                dirty = true;
                 picker = nullptr;
                 previous = {};
                 stick_navigation.Reset(); manager_dpad.Reset(); trigger_tabs.Reset();

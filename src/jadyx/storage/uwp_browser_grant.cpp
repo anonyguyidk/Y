@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <utility>
+#include <winerror.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.AccessCache.h>
 #include "jadyx/i18n/localization.h"

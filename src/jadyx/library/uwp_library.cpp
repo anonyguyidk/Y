@@ -775,7 +775,7 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 configuration.notice = Tr(picker_kind == 0 ? T::PickGamesFolder :
                                           picker_kind == 1 ? T::PickKeysFolder : T::PickFirmwareFolder);
         } catch (...) {
-            folder_browser.Resume(purpose, nullptr, Tr(T::PickerOpenFailed));
+            folder_browser.Resume(purpose, nullptr, std::wstring{Tr(T::PickerOpenFailed)});
             dirty = true;
         }
     };
@@ -1267,19 +1267,20 @@ std::optional<std::string> ShowGameLibrary(void* core_window, unsigned width, un
                 const auto purpose = static_cast<FolderBrowserPurpose>(picker_kind);
                 try {
                     auto folder = picker.GetResults();
-                    std::wstring notice;
+                    std::wstring grant_notice;
                     if (folder) {
                         try {
                             RememberBrowserFolder(folder);
                         } catch (const winrt::hresult_error& e) {
-                            notice = I18n::Format(T::FolderGrantSaveFailed, {e.message()});
+                            grant_notice = I18n::Format(T::FolderGrantSaveFailed, {e.message()});
                         } catch (const std::exception&) {
-                            notice = I18n::Format(T::FolderGrantSaveFailed,
-                                                  {Tr(T::FolderBrowserAccessDenied)});
+                            grant_notice = I18n::Format(T::FolderGrantSaveFailed,
+                                                        {Tr(T::FolderBrowserAccessDenied)});
                         }
                     }
                     folder_browser.Resume(purpose, folder,
-                                          folder ? std::move(notice) : Tr(T::SelectionCancelled));
+                                          folder ? std::move(grant_notice) :
+                                                   std::wstring{Tr(T::SelectionCancelled)});
                 } catch (const winrt::hresult_error& e) {
                     folder_browser.Resume(purpose, nullptr, I18n::Format(T::FolderPickFailed, {e.message()}));
                 }

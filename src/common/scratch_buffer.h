@@ -72,10 +72,15 @@ public:
         last_requested_size = size;
     }
 
-    /// This will only grow the buffer's capacity if size is greater than the current capacity.
-    /// The previously held data will be destroyed if a reallocation occurs.
+    /// This grows the buffer when necessary and reclaims capacity when the requested size drops
+    /// below half of a substantially larger allocation. Previously held data is destroyed if a
+    /// reallocation occurs.
     void resize_destructive(size_type size) {
         if (size > buffer_capacity) {
+            buffer_capacity = size;
+            buffer = std::make_unique_for_overwrite<T[]>(buffer_capacity);
+        } else if (size + 64 < buffer_capacity / 2) {
+            // The 64-element margin avoids reallocating for small fluctuations.
             buffer_capacity = size;
             buffer = std::make_unique_for_overwrite<T[]>(buffer_capacity);
         }

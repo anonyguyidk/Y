@@ -70,6 +70,23 @@ TEST_CASE("ScratchBuffer: resize_destructive Shrink", "[common]") {
     }
 }
 
+TEST_CASE("ScratchBuffer: resize_destructive Reclaim Oversized Allocation", "[common]") {
+    ScratchBuffer<u8> buf(1024);
+
+    buf.resize_destructive(1U);
+    REQUIRE(buf.size() == 1U);
+    REQUIRE(buf.capacity() == 1U);
+
+    buf.resize_destructive(512U);
+    REQUIRE(buf.size() == 512U);
+    REQUIRE(buf.capacity() == 512U);
+
+    // The margin keeps modest size reductions from causing another allocation.
+    buf.resize_destructive(480U);
+    REQUIRE(buf.size() == 480U);
+    REQUIRE(buf.capacity() == 512U);
+}
+
 TEST_CASE("ScratchBuffer: resize Grow u8", "[common]") {
     std::array<u8, 10> payload;
     payload.fill(66);

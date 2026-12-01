@@ -10,7 +10,7 @@
 
 namespace Jadyx::BrowserGrant {
 inline constexpr wchar_t Token[] = L"jadyx-browser-development-files";
-inline constexpr wchar_t InitialLocation[] = L"D:\\DevelopmentFiles";
+inline constexpr wchar_t InitialLocation[] = L"Eden";
 
 // These errors show that the saved item or its authorization is no longer usable. In particular,
 // do not turn path, drive, device, readiness, or generic I/O failures into grant removal: all of

@@ -49,7 +49,9 @@ std::wstring SavedPath(const winrt::Windows::Storage::AccessCache::StorageItemAc
         if (entry.Token == BrowserGrant::Token && !entry.Metadata.empty())
             return std::wstring{entry.Metadata};
     }
-    return BrowserGrant::InitialLocation;
+    // No saved grant: default to the app's LocalState\\Eden folder
+    const auto localFolderPath = winrt::Windows::Storage::ApplicationData::Current().LocalFolder().Path();
+    return std::wstring{localFolderPath} + L"\\" + BrowserGrant::InitialLocation;
 }
 
 std::wstring ErrorMessage(const winrt::hresult_error& error) {

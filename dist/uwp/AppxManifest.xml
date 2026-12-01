@@ -88,6 +88,8 @@
          MapViewOfFileFromApp for the AppContainer. Without it dynarmic cannot mark JIT pages
          executable and common/host_memory.cpp cannot map the emulated DRAM. -->
     <Capability Name="codeGeneration" />
+    <!-- Enables broad filesystem access (D:\ paths, DevelopmentFiles, etc.) on Xbox Dev Mode. -->
+    <rescap:Capability Name="broadFileSystemAccess" />
     <!-- Removable devices expose only the associated formats above; no broad filesystem claim. -->
     <uap:Capability Name="removableStorage" />
     <!-- core/network_interface + the NS services touch sockets on startup. -->
